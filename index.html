@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>calopy2java · Calopy 平滑滤波算法的 Java 17 移植</title>
+  <meta name="description" content="calopy2java：把 Calopy 的 9 个平滑滤波方法逐点带到 JVM。逐行移植 FITPACK 与 pygam，5,256 个真实采样点上与 Python 参考实现逐点比对。">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="logo" href="#top">
+        <span class="logo-mark" aria-hidden="true">{ }</span>
+        <span>calopy2java</span>
+      </a>
+      <nav class="site-nav" aria-label="页面导航">
+        <a href="#compare">算法对比</a>
+        <a href="#filters">滤波器</a>
+        <a href="#validation">验证结果</a>
+        <a href="#porting">移植要点</a>
+        <a href="#start">快速开始</a>
+      </nav>
+      <a class="gh-link" href="https://github.com/chillboy67/calopy2java" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Java 17 · Maven · JUnit 5 · MIT</p>
+          <h1>把 Calopy 的平滑滤波算法<br><span class="grad">逐点带到 JVM</span></h1>
+          <p class="lead">
+            calopy2java 是对 <a href="https://calopy.app/" target="_blank" rel="noopener">Calopy</a>（间接测热分析框架）平滑页 9 个滤波方法的 Java 17 移植。
+            以 Python 实现为唯一参考，用 JUnit 5 在 5,256 个真实生理采样点上逐点比对：
+            <strong>滚动窗口与样条结果逐位一致</strong>，其余算法误差在 1e-13 量级。
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-mint" href="#compare">查看实时对比</a>
+            <a class="btn btn-outline-light" href="#validation">验证结果</a>
+          </div>
+          <ul class="hero-badges">
+            <li>9 个滤波器</li>
+            <li>5,256 点逐点比对</li>
+            <li>17 / 17 测试通过</li>
+            <li>FITPACK 逐行移植</li>
+          </ul>
+        </div>
+        <div class="hero-visual" aria-hidden="true">
+          <div class="hero-card">
+            <div class="hero-card-head">
+              <span class="dot"></span>
+              <span>VO2(3) · 5,256 个采样点</span>
+              <span class="hero-card-tag">原始信号 / 平滑结果</span>
+            </div>
+            <svg id="hero-chart" viewBox="0 0 560 240" preserveAspectRatio="none"></svg>
+            <div class="hero-card-foot">
+              <span><i class="sw raw"></i>原始 VO2(3)</span>
+              <span><i class="sw smooth"></i>滚动均值 w=5</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 关键数字 -->
+    <section class="stats-band">
+      <div class="wrap stats-grid">
+        <div class="stat"><strong>9</strong><span>平移/滤波方法<br>8 种算法 + 1 个直通对照</span></div>
+        <div class="stat"><strong>5,256</strong><span>真实采样点<br>example_csv.csv · VO2(3)</span></div>
+        <div class="stat"><strong>17 / 17</strong><span>JUnit 5 用例通过<br>本次实测 0 失败 0 跳过</span></div>
+        <div class="stat"><strong>5 <em>bit-identical</em></strong><span>结果差值为 0 的滤波器<br>3 个滚动窗口 + 2 个样条</span></div>
+      </div>
+    </section>
+
+    <!-- 交互对比 -->
+    <section id="compare" class="section">
+      <div class="wrap">
+        <p class="eyebrow">交互演示</p>
+        <h2 class="section-title">同一段信号，Java 与 Python 的输出</h2>
+        <p class="section-lead">
+          选择任意滤波器，查看它在同一段数据上的平滑结果，以及 Java 移植与 Python 参考实现之间的差值。
+          图表展示第 1200–1559 个采样点（共 360 点）；误差统计基于完整 5,256 点实时计算。
+        </p>
+
+        <div class="compare-card">
+          <div class="chips" id="filter-chips" role="tablist" aria-label="选择滤波器"></div>
+
+          <div class="compare-meta" id="compare-meta"></div>
+
+          <div class="chart-toolbar">
+            <div class="segmented" id="mode-toggle" role="group" aria-label="显示模式">
+              <button type="button" data-mode="overlay" class="active">叠加对比</button>
+              <button type="button" data-mode="py">仅 Python 参考</button>
+              <button type="button" data-mode="java">仅 Java 移植</button>
+            </div>
+            <div class="chart-legend" id="chart-legend"></div>
+          </div>
+
+          <div class="chart-wrap" id="main-chart">
+            <div class="chart-tip" id="chart-tip" hidden></div>
+          </div>
+
+          <div class="residual-block">
+            <div class="residual-head">
+              <h3>差值曲线（Java − Python）</h3>
+              <span class="residual-note" id="residual-note"></span>
+            </div>
+            <div class="chart-wrap small" id="residual-chart"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 滤波器一览 -->
+    <section id="filters" class="section section-alt">
+      <div class="wrap">
+        <p class="eyebrow">滤波器一览</p>
+        <h2 class="section-title">9 个方法，对应 Calopy 平滑页</h2>
+        <p class="section-lead">每个 Java 类都与一个 Python 对应实现逐点对齐；下方标注了本次复算的完整序列误差。</p>
+        <div class="filter-grid" id="filter-grid"></div>
+      </div>
+    </section>
+
+    <!-- 验证结果 -->
+    <section id="validation" class="section">
+      <div class="wrap">
+        <p class="eyebrow">验证结果</p>
+        <h2 class="section-title">5,256 点逐点比对，误差有据可查</h2>
+        <p class="section-lead">Java 输出（仓库根目录 <code>java_*_result.csv</code>）与 Python 参考输出（<code>calopy/python_*_result.csv</code>）逐列比较，统计指标由当前仓库文件直接复算。</p>
+
+        <div class="validation-layout">
+          <div class="panel">
+            <h3 class="panel-title">各滤波器误差（VO2(3) · 5,256 点）</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>滤波器</th><th>修复前 MAE</th><th>当前 MAE</th><th>最大差异</th><th>结论</th></tr>
+                </thead>
+                <tbody id="validation-tbody"></tbody>
+              </table>
+            </div>
+            <p class="table-note">“修复前 MAE”取自项目 README 记录的历史版本；当前两列由 <code>python_*_result.csv</code> 与 <code>java_*_result.csv</code> 直接复算。</p>
+          </div>
+
+          <div class="validation-side">
+            <div class="panel">
+              <h3 class="panel-title">扩展参考集 · 更难的边界场景</h3>
+              <p class="panel-sub"><code>calopy/python_extended_result.csv</code> 覆盖了原始对比没有涉及的情况，全部在 1e-9 容差内通过：</p>
+              <ul class="check-list">
+                <li><strong>RER 列</strong>：数值集中在 0.9 附近，s=1 时样条真正起平滑作用</li>
+                <li><strong>偶数窗口</strong>：Calopy 界面允许窗口小至 2</li>
+                <li><strong>更大的 s</strong>：VO2 上取 s=100 与 s=500,000</li>
+                <li><strong>含缺失值的输入</strong>：验证与 pandas / scipy 一致的缺失值语义</li>
+              </ul>
+            </div>
+            <div class="panel">
+              <h3 class="panel-title">本次实测构建</h3>
+              <p class="panel-sub">OpenJDK 27 运行环境，编译目标 Java 17 · Maven 3.9.9：</p>
+              <ul class="build-facts">
+                <li><span>mvn test</span>Tests run: 17, Failures: 0, Errors: 0, Skipped: 0</li>
+                <li><span>mvn install</span><code>org.example:calojava:1.0-SNAPSHOT</code></li>
+                <li><span>产物</span><code>calojava-1.0-SNAPSHOT.jar</code> · 35 KB · 18 个源文件 / 1,640 行</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel suite-panel">
+          <h3 class="panel-title">测试套件明细（JUnit 5）</h3>
+          <div class="table-wrap">
+            <table class="data-table suite-table">
+              <thead>
+                <tr><th>测试类</th><th>用例数</th><th>失败</th><th>错误</th><th>跳过</th><th>耗时</th></tr>
+              </thead>
+              <tbody id="suite-tbody"></tbody>
+            </table>
+          </div>
+          <p class="table-note">默认 <code>mvn test</code> 会跳过标记为 slow 的用例（VO2 上的样条 autofit 约需数分钟）；<code>mvn test -Pslow</code> 可一并运行。测试直接读取 <code>calopy/python_*.csv</code> 并使用相对路径。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 移植要点 -->
+    <section id="porting" class="section section-alt">
+      <div class="wrap">
+        <p class="eyebrow">移植要点</p>
+        <h2 class="section-title">不止是公式，更是边界行为</h2>
+        <p class="section-lead">让 Java 结果与 scipy / pandas / pygam 逐点一致的，是对默认参数、迭代过程和异常边界的逐项对齐。</p>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17c3 0 3-10 6-10s3 10 6 10 3-4 4-4"/><circle cx="10" cy="7" r="1.3"/><circle cx="16" cy="17" r="1.3"/></svg>
+            </div>
+            <h3>FITPACK 逐行移植</h3>
+            <p>把 <code>scipy.interpolate.UnivariateSpline</code> 背后的 Dierckx 例程逐行搬进 <code>com.calopy.maths.spline</code>：</p>
+            <ul class="tick-list">
+              <li><code>fpcurf</code> · <code>fpknot</code> · <code>fpdisc</code></li>
+              <li><code>fpbspl</code> · <code>fpback</code> · <code>fprati</code> · <code>splev</code></li>
+              <li>节点放置、平滑参数迭代与 scipy 的 <code>nest</code> 重分配策略完全一致</li>
+            </ul>
+            <p class="feature-foot">FITPACK 相关源码规模：<code>Fitpack.java</code> 636 行 + <code>UnivariateSpline.java</code> 135 行</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19c4 0 4-12 9-12s5 8 9 8"/><path d="M3 19h18"/></svg>
+            </div>
+            <h3>pygam GAM 移植</h3>
+            <p>在 <code>com.calopy.maths.gam</code> 中复现 <code>pygam.GAM()</code> 的默认设置，而不是换成一个「差不多」的平滑器：</p>
+            <ul class="tick-list">
+              <li>20 个三次 B 样条基函数</li>
+              <li>二阶差分惩罚矩阵，平滑参数 λ = 0.6</li>
+              <li>包含截距项，最小二乘求解带惩罚的正规方程</li>
+            </ul>
+            <p class="feature-foot">结果：与参考输出 MAE ≈ 8.8e-14</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="1.6"/></svg>
+            </div>
+            <h3>pandas / scipy 边界行为对齐</h3>
+            <p>这些细节不影响「大概的形状」，却决定逐点比对能否通过：</p>
+            <ul class="tick-list">
+              <li>偶数窗口（低至 w=2）的加权与居中规则</li>
+              <li>Savitzky–Golay 默认 <code>mode="interp"</code> 的两端多项式拟合</li>
+              <li>Gaussian 的标准差按 Python 行为截断为整数 <code>std=int(deviation)</code></li>
+              <li>Cosinor 与 GAM 在缺失位置上的保留方式</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="panel missing-panel">
+          <h3 class="panel-title">缺失值语义：<code>null</code> 就是 pandas 的 <code>NaN</code></h3>
+          <div class="missing-grid">
+            <div class="missing-item"><h4>滚动窗口</h4><p>跳过缺失值；窗口内没有任何有效值才输出缺失。</p></div>
+            <div class="missing-item"><h4>Savitzky–Golay</h4><p>缺失值会扩散到每一个包含它的窗口。</p></div>
+            <div class="missing-item"><h4>Cosinor</h4><p>拟合时剔除缺失点，但仍在每个位置给出结果。</p></div>
+            <div class="missing-item"><h4>GAM</h4><p>在剩余的有效值上拟合，缺失位置保持缺失。</p></div>
+            <div class="missing-item"><h4>样条</h4><p>scipy 遇 NaN 返回全 NaN，Java 版本同样返回全缺失。</p></div>
+            <div class="missing-item callout"><h4>绝不把缺失当 0</h4><p>所有滤波器统一使用 <code>null</code> 表示缺失，与 pandas NaN 行为一致。</p></div>
+          </div>
+        </div>
+
+        <div class="timeline-block">
+          <h3 class="block-title">样条移植的三次迭代</h3>
+          <div class="timeline">
+            <div class="tl-item">
+              <span class="tl-ver">v1</span>
+              <h4>基于节点的近似</h4>
+              <p>与 Python 参考输出相比 MAE <strong>9.82</strong>，误差明显。</p>
+            </div>
+            <div class="tl-arrow" aria-hidden="true">→</div>
+            <div class="tl-item">
+              <span class="tl-ver">v2</span>
+              <h4>Whittaker–Eilers 离散平滑</h4>
+              <p>VO2(3) 在 s=10 下 MAE 降到 <strong>0.027</strong>；但该设置下样条几乎不平滑，而在 RER 列 s=1 时与 Python 相差 <strong>43%</strong> 的平滑量。</p>
+            </div>
+            <div class="tl-arrow" aria-hidden="true">→</div>
+            <div class="tl-item highlight">
+              <span class="tl-ver">v3</span>
+              <h4>FITPACK 逐行移植</h4>
+              <p>每个测试用例都与 scipy <strong>逐位一致</strong>（bit-identical），成为当前版本。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 快速开始 -->
+    <section id="start" class="section">
+      <div class="wrap">
+        <p class="eyebrow">快速开始</p>
+        <h2 class="section-title">构建、测试与复现</h2>
+        <p class="section-lead">需要 JDK 17+ 与 Maven 3.6+。仓库同时保留了上游 Calopy 的 Python 参考实现（<code>calopy/</code>，MIT）。</p>
+
+        <div class="start-grid">
+          <div class="code-card">
+            <div class="code-head"><span>Java 库 · 构建与测试</span><button type="button" class="copy-btn" data-copy="cmd-java">复制</button></div>
+            <pre class="code-block" id="cmd-java"><code>cd calojava
+mvn test            # 17 个用例，约 3 秒（默认跳过耗时用例）
+mvn test -Pslow     # 额外运行 VO2 上的样条 autofit 对比，约 2 分钟
+mvn install         # 安装为本地依赖 org.example:calojava:1.0-SNAPSHOT</code></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head"><span>重新生成 java_*_result.csv</span><button type="button" class="copy-btn" data-copy="cmd-export">复制</button></div>
+            <pre class="code-block" id="cmd-export"><code>cd calojava
+mvn test-compile dependency:build-classpath -Dmdep.outputFile=cp.txt
+java -cp "target/classes:target/test-classes:$(cat cp.txt)" \
+  com.calopy.maths.filter.ExportJavaResults</code></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head"><span>Python 参考实现（Shiny 应用）</span><button type="button" class="copy-btn" data-copy="cmd-python">复制</button></div>
+            <pre class="code-block" id="cmd-python"><code>pip install -r ./calopy/src/requirements.txt
+cd ./calopy/src
+shiny run --reload --port 8180 --launch-browser ./app.py</code></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head"><span>在 Maven 项目中引用</span><button type="button" class="copy-btn" data-copy="cmd-maven">复制</button></div>
+            <pre class="code-block" id="cmd-maven"><code>&lt;dependency&gt;
+  &lt;groupId&gt;org.example&lt;/groupId&gt;
+  &lt;artifactId&gt;calojava&lt;/artifactId&gt;
+  &lt;version&gt;1.0-SNAPSHOT&lt;/version&gt;
+&lt;/dependency&gt;
+
+// 仅运行时依赖：commons-math3 3.6.1</code></pre>
+          </div>
+        </div>
+
+        <div class="scope-grid">
+          <div class="panel">
+            <h3 class="panel-title">仓库结构</h3>
+            <pre class="tree"><code>calopy2java/
+├── calopy/                  # Python / Shiny 参考实现（上游 MIT）
+│   ├── python_*_result.csv  # Python 参考输出
+│   └── *.py                 # 生成参考输出的脚本
+├── calojava/                # Java 17 / Maven 移植
+│   ├── src/main/java/com/calopy/maths/
+│   │   ├── filter/          # 9 个滤波器实现
+│   │   ├── spline/          # FITPACK 逐行移植
+│   │   └── gam/             # pygam GAM 移植
+│   └── src/test/java/       # JUnit 5 测试（读取参考 CSV）
+├── example_csv.csv          # 共享输入：5,256 点生理时间序列
+├── java_*_result.csv        # Java 输出，按列与 Python 对比
+└── java_*_result_old.csv    # 早期版本输出（修复前后对比）</code></pre>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">范围与移植边界</h3>
+            <ul class="check-list">
+              <li><strong>已移植</strong>：Calopy 平滑页的 9 个方法（8 个平滑算法 + 直通滤波器）</li>
+              <li><strong>未移植</strong>：数据加载、条件分组、统计、RMR、能量平衡与界面</li>
+              <li><strong>核心依赖</strong>：<code>commons-math3 3.6.1</code>；测试使用 <code>junit-jupiter 5.10.2</code></li>
+              <li><strong>参考来源</strong>：Loipfinger S, et al. <em>Nature Metabolism</em>, 2025（DOI: 10.1038/s42255-025-01316-8）</li>
+              <li><strong>许可</strong>：MIT（上游 Calopy 同为 MIT）</li>
+            </ul>
+            <div class="author-line">
+              <span>Java 移植：Lukas Alexander</span>
+              <a href="https://github.com/chillboy67/calopy2java" target="_blank" rel="noopener">github.com/chillboy67/calopy2java ↗</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <strong>calopy2java</strong> · A Java 17 port of Calopy's smoothing filters.
+      </div>
+      <div class="footer-links">
+        <a href="https://calopy.app/" target="_blank" rel="noopener">calopy.app</a>
+        <a href="https://doi.org/10.1038/s42255-025-01316-8" target="_blank" rel="noopener">论文 DOI</a>
+        <a href="https://github.com/chillboy67/calopy2java" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
